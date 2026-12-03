@@ -223,6 +223,20 @@ func xdsNeedsPush(req *model.PushRequest, proxy *model.Proxy) (needsPush, defini
 	return false, false
 }
 
+// isHeadlessEndpointOnlyUpdate identifies headless ServiceEntry markers that do not change clusters or routes.
+// DNSName keys can be batched with those markers and only affect NDS.
+func isHeadlessEndpointOnlyUpdate(req *model.PushRequest) bool {
+	if !req.Reason.Has(model.HeadlessEndpointUpdate) || req.Reason.Has(model.ServiceUpdate) {
+		return false
+	}
+	for config := range req.ConfigsUpdated {
+		if config.Kind != kind.ServiceEntry && config.Kind != kind.DNSName {
+			return false
+		}
+	}
+	return true
+}
+
 // waypointNeedsPush checks if a push is needed for a waypoint proxy on incremental kind.Address changes.
 // Waypoint listeners, clusters, and routes are built from the services and workloads attached to the
 // waypoint (e.g. the main_internal listener matches attached service VIPs and attached workload IPs),

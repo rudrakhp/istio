@@ -88,10 +88,7 @@ func rdsNeedsPush(req *model.PushRequest, proxy *model.Proxy) (*model.PushReques
 	// the service hostname/port/subset (a static string), so it does not change when only
 	// endpoints change. However, if ServiceUpdate is also present, the service definition changed
 	// (ports, labels, etc.) and we need to push RDS.
-	headlessOnly := req.Reason.Has(model.HeadlessEndpointUpdate) &&
-		!req.Reason.Has(model.ServiceUpdate) &&
-		model.OnlyHasConfigsOfKind(req.ConfigsUpdated, kind.ServiceEntry)
-	if headlessOnly {
+	if isHeadlessEndpointOnlyUpdate(req) {
 		return req, false
 	}
 

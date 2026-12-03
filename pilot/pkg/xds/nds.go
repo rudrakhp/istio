@@ -20,7 +20,10 @@ import (
 	"istio.io/istio/pilot/pkg/features"
 	"istio.io/istio/pilot/pkg/model"
 	"istio.io/istio/pilot/pkg/networking/core"
+	"istio.io/istio/pilot/pkg/networking/util"
 	"istio.io/istio/pilot/pkg/util/protoconv"
+	v3 "istio.io/istio/pilot/pkg/xds/v3"
+	"istio.io/istio/pkg/config/host"
 	"istio.io/istio/pkg/config/schema/kind"
 	"istio.io/istio/pkg/util/sets"
 )
@@ -33,6 +36,7 @@ import (
 // forwarding to upstream dns servers.
 type NdsGenerator struct {
 	ConfigGenerator core.ConfigGenerator
+	EndpointIndex   *model.EndpointIndex
 }
 
 var _ model.XdsResourceGenerator = &NdsGenerator{}
@@ -108,7 +112,7 @@ func (n NdsGenerator) GenerateDeltas(proxy *model.Proxy, req *model.PushRequest,
 	if !needsPush {
 		return nil, nil, model.DefaultXdsLogDetails, false, nil
 	}
-	resources, removed, details, usedDelta := n.ConfigGenerator.BuildDeltaNameTable(proxy, req, watched)
+	resources, removed, details, usedDelta := n.ConfigGenerator.BuildDeltaNameTable(proxy, req, watched, n.EndpointIndex)
 	return resources, removed, details, usedDelta, nil
 }
 
@@ -120,6 +124,50 @@ func supportsDeltaNDS(proxy *model.Proxy) bool {
 // ServiceEntry when one changes, so only full tables are consistent.
 func usesLegacyAutoAllocation(proxy *model.Proxy) bool {
 	return !features.EnableIPAutoallocate && bool(proxy.Metadata.DNSAutoAllocate)
+}
+
+// addOutOfScopePodIPUpdates requeues DNSName keys after shared filtering on Delta ADS streams.
+func addOutOfScopePodIPUpdates(proxy *model.Proxy, original, filtered *model.PushRequest) (*model.PushRequest, bool) {
+	if filtered == nil || original.Forced || len(original.ConfigsUpdated) == 0 || !util.IsAllowAnyDynamicDNSOutbound(proxy) ||
+		proxy.GetWatchedResource(v3.NameTableType) == nil || proxy.Metadata == nil || proxy.IstioVersion == nil || !supportsDeltaNDS(proxy) {
+		return filtered, false
+	}
+	var podIPUpdates sets.Set[model.ConfigKey]
+	for config := range original.ConfigsUpdated {
+		switch config.Kind {
+		case kind.ServiceEntry, kind.DNSName:
+			if filtered.ConfigsUpdated.Contains(config) {
+				continue
+			}
+		case kind.Endpoints:
+		default:
+			continue
+		}
+		hostname := host.Name(config.Name)
+		// Match the name table builder's scope. A VirtualService can reference a destination the egress listeners did not import.
+		if len(proxy.SidecarScope.ServicesForEgressHostname(hostname)) != 0 {
+			continue
+		}
+		key := config
+		key.Kind = kind.DNSName
+		if filtered.ConfigsUpdated.Contains(key) {
+			continue
+		}
+		svc := original.Push.ServiceIndex.HostnameAndNamespace[hostname][config.Namespace]
+		if !original.Push.IsServiceVisible(svc, proxy.ConfigNamespace) && !proxyNameTableHasHostname(proxy, config.Name) {
+			continue
+		}
+		if podIPUpdates == nil {
+			podIPUpdates = sets.New[model.ConfigKey]()
+		}
+		podIPUpdates.Insert(key)
+	}
+	if len(podIPUpdates) == 0 {
+		return filtered, false
+	}
+	updated := *filtered
+	updated.ConfigsUpdated = podIPUpdates.Merge(filtered.ConfigsUpdated)
+	return &updated, true
 }
 
 // filterNdsPush retains the exact update keys needed to calculate additions and removals.

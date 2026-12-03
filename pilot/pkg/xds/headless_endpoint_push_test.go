@@ -34,6 +34,7 @@ import (
 // - Routers: Skip LDS, CDS, and RDS (only push EDS)
 // - Sidecars: Skip CDS and RDS (push LDS for TCP services, NDS for HTTP services)
 func TestHeadlessEndpointPushOptimization(t *testing.T) {
+	dnsUpdate := model.ConfigKey{Kind: kind.DNSName, Name: "remote-service", Namespace: "other"}
 	tests := []struct {
 		name          string
 		proxyType     model.NodeType
@@ -64,6 +65,16 @@ func TestHeadlessEndpointPushOptimization(t *testing.T) {
 			expectLDS: true, // Sidecars need LDS for per-pod listeners/filter chains
 			expectCDS: false,
 			expectRDS: false,
+		},
+		{
+			name:      "Sidecar with headless endpoint and DNSName updates should skip CDS and RDS",
+			proxyType: model.SidecarProxy,
+			reason:    model.NewReasonStats(model.HeadlessEndpointUpdate),
+			configUpdates: sets.New(
+				model.ConfigKey{Kind: kind.ServiceEntry, Name: "my-service", Namespace: "default"},
+				dnsUpdate,
+			),
+			expectLDS: true,
 		},
 		{
 			name:      "Router with non-headless ServiceEntry should push all",
@@ -111,22 +122,24 @@ func TestHeadlessEndpointPushOptimization(t *testing.T) {
 			expectRDS: true, // ServiceUpdate means service definition changed
 		},
 		{
-			name:      "Sidecar with HeadlessEndpointUpdate + ServiceUpdate should push all",
+			name:      "Sidecar with HeadlessEndpointUpdate + ServiceUpdate and DNSName should push all",
 			proxyType: model.SidecarProxy,
 			reason:    model.NewReasonStats(model.HeadlessEndpointUpdate, model.ServiceUpdate),
 			configUpdates: sets.New(
 				model.ConfigKey{Kind: kind.ServiceEntry, Name: "my-service", Namespace: "default"},
+				dnsUpdate,
 			),
 			expectLDS: true, // ServiceUpdate means service definition changed
 			expectCDS: true, // ServiceUpdate means service definition changed
 			expectRDS: true, // ServiceUpdate means service definition changed
 		},
 		{
-			name:      "Sidecar with EndpointMTLSChange should push CDS but not RDS",
+			name:      "Sidecar with EndpointMTLSChange and DNSName should push CDS but not RDS",
 			proxyType: model.SidecarProxy,
 			reason:    model.NewReasonStats(model.HeadlessEndpointUpdate, model.EndpointMTLSChange),
 			configUpdates: sets.New(
 				model.ConfigKey{Kind: kind.ServiceEntry, Name: "my-service", Namespace: "default"},
+				dnsUpdate,
 			),
 			expectLDS: true,
 			expectCDS: true, // clients infer auto-mTLS for the service from its endpoints

@@ -79,19 +79,14 @@ func cdsNeedsPush(req *model.PushRequest, proxy *model.Proxy) (*model.PushReques
 	// However, if ServiceUpdate is also present, the service definition changed
 	// (ports, labels, etc.) and we need to push CDS. The same applies when the endpoints
 	// changed the auto-mTLS mode inferred for the service (EndpointMTLSChange).
-	headlessOnly := req.Reason.Has(model.HeadlessEndpointUpdate) &&
-		!req.Reason.Has(model.ServiceUpdate) &&
-		!req.Reason.Has(model.EndpointMTLSChange)
+	if !req.Reason.Has(model.EndpointMTLSChange) && isHeadlessEndpointOnlyUpdate(req) {
+		return req, false
+	}
 
 	relevantUpdates := make(sets.Set[model.ConfigKey])
 	filtered := false
 	checkGateway := false
 	for config := range req.ConfigsUpdated {
-		// Check if all updates are ServiceEntry (headless endpoint marker)
-		if config.Kind != kind.ServiceEntry {
-			headlessOnly = false
-		}
-
 		// Ambient east-west gateways merge Gateway resources like routers do, and their AUTO_PASSTHROUGH
 		// servers drive the SNI-DNAT clusters, so Gateway changes must be considered for them as well.
 		if proxy.Type == model.Router || proxy.IsAmbientEastWestGateway() {
@@ -112,10 +107,6 @@ func cdsNeedsPush(req *model.PushRequest, proxy *model.Proxy) (*model.PushReques
 			// we filtered a config
 			filtered = true
 		}
-	}
-
-	if headlessOnly {
-		return req, false
 	}
 
 	needsPush := false

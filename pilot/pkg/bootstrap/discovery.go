@@ -46,7 +46,7 @@ func InitGenerators(
 		ecdsGen.SetCredController(env.CredentialsController)
 	}
 	generators[v3.ExtensionConfigurationType] = ecdsGen
-	generators[v3.NameTableType] = &xds.NdsGenerator{ConfigGenerator: cg}
+	generators[v3.NameTableType] = &xds.NdsGenerator{ConfigGenerator: cg, EndpointIndex: env.EndpointIndex}
 	generators[v3.ProxyConfigType] = &xds.PcdsGenerator{TrustBundle: env.TrustBundle}
 
 	workloadGen := &xds.WorkloadGenerator{Server: s}
