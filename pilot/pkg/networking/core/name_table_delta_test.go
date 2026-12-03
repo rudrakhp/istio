@@ -103,7 +103,8 @@ func resourceTables(t *testing.T, resources []*discovery.Resource) map[string]ma
 
 func buildFull(t *testing.T, proxy *model.Proxy, push *model.PushContext) []*discovery.Resource {
 	t.Helper()
-	resources, removed, details, usedDelta := (&ConfigGeneratorImpl{}).BuildDeltaNameTable(proxy, &model.PushRequest{Push: push, Forced: true}, deltaTestWatch())
+	req := &model.PushRequest{Push: push, Forced: true}
+	resources, removed, details, usedDelta := (&ConfigGeneratorImpl{}).BuildDeltaNameTable(proxy, req, deltaTestWatch(), nil)
 	if usedDelta || details.Incremental || removed != nil {
 		t.Fatalf("full push: usedDelta=%v incremental=%v removed=%v, want a full push", usedDelta, details.Incremental, removed)
 	}
@@ -112,7 +113,7 @@ func buildFull(t *testing.T, proxy *model.Proxy, push *model.PushContext) []*dis
 
 func buildDelta(t *testing.T, proxy *model.Proxy, req *model.PushRequest, watched *model.WatchedResource) ([]*discovery.Resource, []string) {
 	t.Helper()
-	resources, removed, details, usedDelta := (&ConfigGeneratorImpl{}).BuildDeltaNameTable(proxy, req, watched)
+	resources, removed, details, usedDelta := (&ConfigGeneratorImpl{}).BuildDeltaNameTable(proxy, req, watched, nil)
 	if !usedDelta || !details.Incremental {
 		t.Fatalf("partial push: usedDelta=%v incremental=%v, want a partial push", usedDelta, details.Incremental)
 	}
@@ -181,7 +182,7 @@ func TestBuildDeltaNameTableFallsBackToFullPush(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			resources, removed, details, usedDelta := (&ConfigGeneratorImpl{}).BuildDeltaNameTable(proxy, tc.req, tc.watched)
+			resources, removed, details, usedDelta := (&ConfigGeneratorImpl{}).BuildDeltaNameTable(proxy, tc.req, tc.watched, nil)
 			if usedDelta || details.Incremental || removed != nil {
 				t.Fatalf("usedDelta=%v incremental=%v removed=%v, want a full push", usedDelta, details.Incremental, removed)
 			}

@@ -54,7 +54,7 @@ type ConfigGenerator interface {
 	// updated ones on a partial push) and the previously sent hostnames that no longer produce any name.
 	// This is the Delta NDS output.
 	BuildDeltaNameTable(proxy *model.Proxy, updates *model.PushRequest,
-		watched *model.WatchedResource) ([]*discovery.Resource, []string, model.XdsLogDetails, bool)
+		watched *model.WatchedResource, endpointIndex *model.EndpointIndex) ([]*discovery.Resource, []string, model.XdsLogDetails, bool)
 
 	// BuildExtensionConfiguration returns the list of extension configuration for the given proxy and list of names. This is the ECDS output.
 	BuildExtensionConfiguration(node *model.Proxy, push *model.PushContext, extensionConfigNames []string,

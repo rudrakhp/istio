@@ -20,11 +20,13 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	"istio.io/istio/pilot/pkg/model"
+	"istio.io/istio/pilot/pkg/networking/util"
 	"istio.io/istio/pilot/pkg/serviceregistry/provider"
 	"istio.io/istio/pkg/config/constants"
 	"istio.io/istio/pkg/config/host"
 	dnsutil "istio.io/istio/pkg/dns"
 	dnsProto "istio.io/istio/pkg/dns/proto"
+	"istio.io/istio/pkg/maps"
 	"istio.io/istio/pkg/slices"
 	netutil "istio.io/istio/pkg/util/net"
 	"istio.io/istio/pkg/util/sets"
@@ -38,6 +40,8 @@ type Config struct {
 	// MulticlusterHeadlessEnabled if true, the DNS name table for a headless service will resolve to
 	// same-network endpoints in any cluster.
 	MulticlusterHeadlessEnabled bool
+
+	EndpointIndex *model.EndpointIndex
 }
 
 // nameTableServices returns the services to include in the name table, grouped per egress listener.
@@ -223,7 +227,7 @@ func addServiceToTable(out *dnsProto.NameTable, cfg Config, svc *model.Service) 
 	}
 }
 
-// BuildNameTablesByHostname builds one NameTable per service hostname in the proxy's scope, holding the hostname,
+// BuildNameTablesByHostname builds one NameTable per included service hostname, holding the hostname,
 // any headless per-pod names it produces, and their aliases. If only is non-empty, other hostnames are skipped.
 // Colliding names across hostnames are left for the agent to resolve.
 func BuildNameTablesByHostname(cfg Config, only sets.String) map[string]*dnsProto.NameTable {
@@ -260,7 +264,84 @@ func BuildNameTablesByHostname(cfg Config, only sets.String) map[string]*dnsProt
 			build(svc.Hostname)
 		}
 	}
+	if cfg.EndpointIndex != nil && util.IsAllowAnyDynamicDNSOutbound(cfg.Node) {
+		addPodIPNameTableForOutOfScopeServices(out, cfg, only, aliases)
+	}
 	return out
+}
+
+func addPodIPNameTableForOutOfScopeServices(out map[string]*dnsProto.NameTable, cfg Config, only sets.String, aliases aliasContext) {
+	scope := cfg.Node.SidecarScope
+	hostnames := only
+	if len(hostnames) == 0 {
+		hostnames = sets.New[string]()
+		for _, svc := range cfg.Push.ServicesExportedToNamespace(cfg.Node.ConfigNamespace) {
+			hostnames.Insert(svc.Hostname.String())
+		}
+	}
+	for name := range hostnames {
+		hostname := host.Name(name)
+		if len(scope.ServicesForEgressHostname(hostname)) != 0 {
+			continue
+		}
+		nt := &dnsProto.NameTable{Table: make(map[string]*dnsProto.NameTable_NameInfo)}
+		addIP := func(svc *model.Service, dnsName, shortname, ip string) {
+			info := nt.Table[dnsName]
+			if info == nil || (info.Registry != string(provider.Kubernetes) && svc.Attributes.ServiceRegistry == provider.Kubernetes) {
+				info = &dnsProto.NameTable_NameInfo{Registry: string(svc.Attributes.ServiceRegistry), Ips: info.GetIps()}
+				if shortname != "" {
+					info.Shortname = shortname
+					info.Namespace = svc.Attributes.Namespace
+				} else if svc.Attributes.ServiceRegistry == provider.Kubernetes &&
+					!strings.HasSuffix(dnsName, "."+constants.DefaultClusterSetLocalDomain) {
+					info.Shortname = svc.Attributes.Name
+					info.Namespace = svc.Attributes.Namespace
+				}
+				nt.Table[dnsName] = info
+			}
+			info.Ips = append(info.Ips, ip)
+		}
+		_, domain, hasDomain := strings.Cut(name, ".")
+		services := cfg.Push.ServiceIndex.HostnameAndNamespace[hostname]
+		for _, ns := range slices.Sort(maps.Keys(services)) {
+			svc := services[ns]
+			if !cfg.Push.IsServiceVisible(svc, cfg.Node.ConfigNamespace) {
+				continue
+			}
+			shards, found := cfg.EndpointIndex.ShardsForService(name, svc.Attributes.Namespace)
+			if !found {
+				continue
+			}
+			headless := hasDomain && svc.Resolution == model.Passthrough && svc.DefaultAddress == constants.UnspecifiedIP
+			shards.RLock()
+			for _, endpoints := range shards.Shards {
+				for _, ep := range endpoints {
+					if !cfg.Node.InNetwork(ep.Network) || (!svc.Attributes.PublishNotReadyAddresses && ep.HealthStatus != model.Healthy) {
+						continue
+					}
+					for _, ip := range ep.Addresses {
+						if !netutil.IsValidIPAddress(ip) {
+							continue
+						}
+						addIP(svc, name, "", ip)
+						if headless && ep.HostName != "" && ep.SubDomain != "" {
+							shortname := ep.HostName + "." + ep.SubDomain
+							addIP(svc, shortname+"."+domain, shortname, ip)
+						}
+					}
+				}
+			}
+			shards.RUnlock()
+		}
+		if len(nt.Table) == 0 {
+			continue
+		}
+		for dnsName, info := range nt.Table {
+			info.Ips = sets.SortedList(sets.New(info.Ips...))
+			info.Aliases = aliases.forEntry(dnsName, info)
+		}
+		out[name] = nt
+	}
 }
 
 // aliasContext holds the proxy's namespace and domain, parsed the same way as the agent's LocalDNSServer.
