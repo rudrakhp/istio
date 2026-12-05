@@ -144,7 +144,8 @@ func addOutOfScopePodIPUpdates(proxy *model.Proxy, original, filtered *model.Pus
 			continue
 		}
 		hostname := host.Name(config.Name)
-		if proxy.SidecarScope.ServicesByHostname()[hostname] != nil {
+		// Match the name table builder's scope. A VirtualService can reference a destination the egress listeners did not import.
+		if len(proxy.SidecarScope.ServicesForEgressHostname(hostname)) != 0 {
 			continue
 		}
 		key := config

@@ -298,6 +298,58 @@ func TestNDSDeltaOutOfScopePodIPs(t *testing.T) {
 	ads.ExpectNoResponse()
 }
 
+func TestNDSDeltaRouteDestinationEndpointRemoval(t *testing.T) {
+	test.SetForTest(t, &features.EnableEDSDebounce, false)
+	const hostname = "backend.other.svc.cluster.local"
+	meshConfig := mesh.DefaultMeshConfig()
+	meshConfig.OutboundTrafficPolicy.Mode = meshconfig.MeshConfig_OutboundTrafficPolicy_ALLOW_ANY_DYNAMIC_DNS
+	s := xds.NewFakeDiscoveryServer(t, xds.FakeOptions{
+		MeshConfig: meshConfig,
+		Services: []*model.Service{{
+			Hostname:       hostname,
+			DefaultAddress: "10.96.0.2",
+			Ports:          model.PortList{{Name: "http", Port: 80, Protocol: protocol.HTTP}},
+			Resolution:     model.ClientSideLB,
+			Attributes:     model.ServiceAttributes{Name: "backend", Namespace: "other", ServiceRegistry: provider.Kubernetes},
+		}},
+		ConfigString: `
+apiVersion: networking.istio.io/v1
+kind: Sidecar
+metadata: {name: sidecar, namespace: default}
+spec:
+  egress: [{hosts: ["./*"]}]
+---
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata: {name: route, namespace: default}
+spec:
+  hosts: [route.example.com]
+  http:
+  - route:
+    - destination:
+        host: backend.other.svc.cluster.local
+        port: {number: 80}
+`,
+	})
+	shard := model.ShardKey{Cluster: "local", Provider: provider.Kubernetes}
+	endpoint := &model.IstioEndpoint{
+		Addresses: []string{"10.0.0.2"}, HealthStatus: model.Healthy, ServicePortName: "http", EndpointPort: 80,
+	}
+	s.Discovery.EDSCacheUpdate(shard, hostname, "other", []*model.IstioEndpoint{endpoint})
+
+	ads := s.ConnectDeltaADS().WithType(v3.NameTableType).WithMetadata(deltaNDSMetadata)
+	initial := ads.RequestResponseAck(&discovery.DeltaDiscoveryRequest{})
+	if diff := cmp.Diff(map[string][]string{hostname: {"10.0.0.2"}}, deltaNDSIPs(t, initial)); diff != "" {
+		t.Fatalf("unexpected initial NDS resources (-want +got):\n%s", diff)
+	}
+
+	s.Discovery.EDSUpdate(shard, hostname, "other", nil)
+	response := ads.ExpectResponse()
+	if response.TypeUrl != v3.NameTableType || len(response.Resources) != 0 || !slices.Equal(response.RemovedResources, []string{hostname}) {
+		t.Fatalf("expected NDS removal of %s, got %v", hostname, response)
+	}
+}
+
 func TestNDSDeltaOutOfScopeServiceLifecycle(t *testing.T) {
 	const (
 		hostname  = "remote.other.svc.cluster.local"
