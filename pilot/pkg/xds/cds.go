@@ -75,9 +75,11 @@ func cdsNeedsPush(req *model.PushRequest, proxy *model.Proxy) (*model.PushReques
 	// In both cases, cluster definitions are static when only endpoints change.
 	// However, if ServiceUpdate is also present, the service definition changed
 	// (ports, labels, etc.) and we need to push CDS. The same applies when the endpoints
-	// changed the auto-mTLS mode inferred for the service (EndpointMTLSChange).
+	// changed the auto-mTLS mode inferred for the service (EndpointMTLSChange), or its service
+	// accounts, and so the cluster SANs (EndpointUpdate with a ServiceEntry key).
 	headlessOnly := req.Reason.Has(model.HeadlessEndpointUpdate) &&
 		!req.Reason.Has(model.ServiceUpdate) &&
+		!req.Reason.Has(model.EndpointUpdate) &&
 		!req.Reason.Has(model.EndpointMTLSChange)
 
 	relevantUpdates := make(sets.Set[model.ConfigKey])

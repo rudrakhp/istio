@@ -133,6 +133,32 @@ func TestHeadlessEndpointPushOptimization(t *testing.T) {
 			expectRDS: false,
 		},
 		{
+			name:      "Router with coalesced service account change should push CDS",
+			proxyType: model.Router,
+			reason:    model.NewReasonStats(model.HeadlessEndpointUpdate, model.EndpointUpdate),
+			configUpdates: sets.New(model.ConfigKey{
+				Kind:      kind.ServiceEntry,
+				Name:      "headless.default.svc.cluster.local",
+				Namespace: "default",
+			}),
+			expectLDS: false,
+			expectCDS: true,
+			expectRDS: false,
+		},
+		{
+			name:      "Sidecar with coalesced service account change should push CDS",
+			proxyType: model.SidecarProxy,
+			reason:    model.NewReasonStats(model.HeadlessEndpointUpdate, model.EndpointUpdate),
+			configUpdates: sets.New(model.ConfigKey{
+				Kind:      kind.ServiceEntry,
+				Name:      "headless.default.svc.cluster.local",
+				Namespace: "default",
+			}),
+			expectLDS: true,
+			expectCDS: true,
+			expectRDS: false,
+		},
+		{
 			name:      "Router with EndpointMTLSChange should push CDS only",
 			proxyType: model.Router,
 			reason:    model.NewReasonStats(model.HeadlessEndpointUpdate, model.EndpointMTLSChange),

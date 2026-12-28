@@ -14,15 +14,19 @@
 package xds_test
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	cluster "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
 	tls "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/tls/v3"
+	discovery "github.com/envoyproxy/go-control-plane/envoy/service/discovery/v3"
 	v1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 
+	"istio.io/api/label"
 	networking "istio.io/api/networking/v1alpha3"
 	"istio.io/istio/pilot/pkg/model"
 	v3 "istio.io/istio/pilot/pkg/xds/v3"
@@ -229,6 +233,85 @@ func TestSAN(t *testing.T) {
 			}
 		})
 	}
+}
+
+// When a headless service moves to a pod with a different service account, clients must receive the
+// new SAN. Otherwise they reject the new pod's certificate.
+func TestHeadlessServiceAccountChange(t *testing.T) {
+	const (
+		clusterName = "outbound|70||headless.default.svc.cluster.local"
+		oldSAN      = "spiffe://cluster.local/ns/default/sa/old"
+		newSAN      = "spiffe://cluster.local/ns/default/sa/new"
+	)
+	makePod := func(serviceAccount, ip string) *v1.Pod {
+		return &v1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      serviceAccount,
+				Namespace: "default",
+				Labels:    map[string]string{"app": "headless", label.SecurityTlsMode.Name: model.IstioMutualTLSModeLabel},
+			},
+			Spec:   v1.PodSpec{ServiceAccountName: serviceAccount},
+			Status: v1.PodStatus{PodIP: ip, Phase: v1.PodRunning},
+		}
+	}
+	makeEndpoints := func(pod *v1.Pod) *discoveryv1.EndpointSlice {
+		return &discoveryv1.EndpointSlice{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "headless",
+				Namespace: "default",
+				Labels:    map[string]string{discoveryv1.LabelServiceName: "headless"},
+			},
+			Endpoints: []discoveryv1.Endpoint{{
+				Addresses: []string{pod.Status.PodIP},
+				TargetRef: &v1.ObjectReference{Kind: "Pod", Namespace: pod.Namespace, Name: pod.Name},
+			}},
+			Ports: []discoveryv1.EndpointPort{{Name: ptr.Of("tcp"), Port: ptr.Of(int32(70))}},
+		}
+	}
+	service := &v1.Service{
+		ObjectMeta: metav1.ObjectMeta{Name: "headless", Namespace: "default"},
+		Spec: v1.ServiceSpec{
+			ClusterIP: v1.ClusterIPNone,
+			Selector:  map[string]string{"app": "headless"},
+			Ports:     []v1.ServicePort{{Name: "tcp", Port: 70}},
+		},
+	}
+	oldPod, newPod := makePod("old", "10.0.0.1"), makePod("new", "10.0.0.2")
+
+	s := xds.NewFakeDiscoveryServer(t, xds.FakeOptions{
+		KubernetesObjects: []runtime.Object{service, oldPod, newPod, makeEndpoints(oldPod)},
+		// One endpoint change triggers several events; merge them into one push, as in production.
+		DebounceTime: 100 * time.Millisecond,
+	})
+	assertSAN := func(resp *discovery.DiscoveryResponse, want string) {
+		t.Helper()
+		var clusters []*cluster.Cluster
+		for _, r := range resp.Resources {
+			clusters = append(clusters, xdstest.UnmarshalAny[cluster.Cluster](t, r))
+		}
+		c := xdstest.ExtractClusters(clusters)[clusterName]
+		if len(c.GetTransportSocketMatches()) == 0 {
+			t.Fatalf("no mTLS settings found for cluster %s", clusterName)
+		}
+		tl := xdstest.UnmarshalAny[tls.UpstreamTlsContext](t, c.GetTransportSocketMatches()[0].GetTransportSocket().GetTypedConfig())
+		vc := tl.GetCommonTlsContext().GetCombinedValidationContext().GetDefaultValidationContext()
+		assert.Equal(t, xdstest.ExtractSubjectAltNames(vc, oldSAN, newSAN), []string{want})
+	}
+
+	// The gateway starts out trusting the old pod's identity.
+	gateway := s.ConnectADS().
+		WithType(v3.ClusterType).
+		WithID("router~10.0.0.3~gateway.default~default.svc.cluster.local").
+		WithTimeout(5 * time.Second)
+	assertSAN(gateway.RequestResponseAck(t, nil), oldSAN)
+
+	// Move the service to the new pod.
+	_, err := s.KubeClient().Kube().DiscoveryV1().EndpointSlices("default").
+		Update(context.Background(), makeEndpoints(newPod), metav1.UpdateOptions{})
+	assert.NoError(t, err)
+
+	// The gateway is told to trust the new pod's identity.
+	assertSAN(gateway.ExpectResponse(t), newSAN)
 }
 
 func TestServiceEntryMerge(t *testing.T) {
